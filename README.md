@@ -37,7 +37,7 @@ colorsnap [OPTIONS]
 - `-o, --output-folder [<OUTPUT_FOLDER>]` — also save the PNG to disk (defaults to `~/Pictures/Screenshots` if no path is given).
 - `-f, --filename <FILENAME>` — custom filename when saving with `-o`.
 - `-r, --raw` — write raw PNG bytes to `stdout` instead of copying to the clipboard.
-- `-b, --blur` — blur the frozen black-and-white background.
+- `-b, --blur [<BLUR>]` — blur the frozen black-and-white background (`1` = light, `2` = medium, `3` = default when no value is given).
 - `-h, --help` — print help.
 - `-V, --version` — print version.
 

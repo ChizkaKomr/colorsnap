@@ -329,7 +329,7 @@ delegate_noop!(CaptureState: ignore zwlr_screencopy_manager_v1::ZwlrScreencopyMa
 delegate_noop!(CaptureState: ignore zxdg_output_manager_v1::ZxdgOutputManagerV1);
 
 /// Capture all active Wayland outputs immediately using `zwlr_screencopy_manager_v1`.
-pub fn capture_all_outputs(blur: bool) -> Result<Vec<CapturedOutput>> {
+pub fn capture_all_outputs(blur_radius: usize) -> Result<Vec<CapturedOutput>> {
     let conn = Connection::connect_to_env().context("Failed to connect to Wayland display")?;
     let mut event_queue = conn.new_event_queue();
     let qh = event_queue.handle();
@@ -448,7 +448,7 @@ pub fn capture_all_outputs(blur: bool) -> Result<Vec<CapturedOutput>> {
             pending.format,
             mmap.to_vec(),
             fstate.y_invert,
-            blur,
+            blur_radius,
         ));
     }
 

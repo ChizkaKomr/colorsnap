@@ -70,7 +70,7 @@ impl CapturedOutput {
         format: PixelFormat,
         color_bytes: Vec<u8>,
         y_invert: bool,
-        blur: bool,
+        blur_radius: usize,
     ) -> Self {
         let mut color_bytes = color_bytes;
         if y_invert {
@@ -78,8 +78,8 @@ impl CapturedOutput {
         }
 
         let mut gray_bytes = to_grayscale(&color_bytes, width, height, stride, format);
-        if blur {
-            blur_grayscale(&mut gray_bytes, width, height, stride, format, 6);
+        if blur_radius > 0 {
+            blur_grayscale(&mut gray_bytes, width, height, stride, format, blur_radius);
         }
 
         Self {
@@ -370,7 +370,7 @@ mod tests {
             PixelFormat::Xrgb8888,
             color,
             false,
-            false,
+            0,
         );
 
         // Verify grayscale pixel has R == G == B
@@ -436,7 +436,7 @@ mod tests {
             PixelFormat::Xrgb8888,
             color,
             false,
-            true,
+            6,
         );
 
         // At x=3 (just left of the edge), blurred grayscale should be > 0 and < 200

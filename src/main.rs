@@ -36,9 +36,14 @@ struct Cli {
     #[arg(short = 'r', long = "raw")]
     raw: bool,
 
-    /// Blur the frozen black-and-white background
-    #[arg(short = 'b', long = "blur")]
-    blur: bool,
+    /// Blur the frozen black-and-white background (1 = light, 2 = medium, 3 = default)
+    #[arg(
+        short = 'b',
+        long = "blur",
+        num_args = 0..=1,
+        default_missing_value = "3"
+    )]
+    blur: Option<u32>,
 
     /// Internal flag used to serve Wayland clipboard data in the background
     #[arg(long = "internal-serve-clipboard", hide = true)]
@@ -61,6 +66,13 @@ fn expand_tilde(path: PathBuf) -> Result<PathBuf> {
     Ok(path)
 }
 
+fn blur_level_to_radius(level: Option<u32>) -> usize {
+    match level {
+        None | Some(0) => 0,
+        Some(n) => (n as usize).saturating_mul(2).min(50),
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -69,8 +81,9 @@ fn main() -> Result<()> {
     }
 
     // 1. Immediately capture all monitors (freezes screen state)
+    let blur_radius = blur_level_to_radius(cli.blur);
     let captured = Arc::new(
-        capture::capture_all_outputs(cli.blur).context("Failed to capture Wayland outputs")?,
+        capture::capture_all_outputs(blur_radius).context("Failed to capture Wayland outputs")?,
     );
 
     // 2. Show frozen B&W overlay; dragging reveals original color
@@ -138,7 +151,20 @@ mod tests {
         );
         assert_eq!(cli.filename.as_deref(), Some("shot.png"));
 
+        let cli = Cli::try_parse_from(["colorsnap"]).unwrap();
+        assert_eq!(cli.blur, None);
+        assert_eq!(blur_level_to_radius(cli.blur), 0);
+
         let cli = Cli::try_parse_from(["colorsnap", "--blur"]).unwrap();
-        assert!(cli.blur);
+        assert_eq!(cli.blur, Some(3));
+        assert_eq!(blur_level_to_radius(cli.blur), 6);
+
+        let cli = Cli::try_parse_from(["colorsnap", "--blur", "1"]).unwrap();
+        assert_eq!(cli.blur, Some(1));
+        assert_eq!(blur_level_to_radius(cli.blur), 2);
+
+        let cli = Cli::try_parse_from(["colorsnap", "--blur", "2"]).unwrap();
+        assert_eq!(cli.blur, Some(2));
+        assert_eq!(blur_level_to_radius(cli.blur), 4);
     }
 }
