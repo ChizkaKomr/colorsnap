@@ -69,7 +69,10 @@ fn expand_tilde(path: PathBuf) -> Result<PathBuf> {
 fn blur_level_to_radius(level: Option<u32>) -> usize {
     match level {
         None | Some(0) => 0,
-        Some(n) => (n as usize).saturating_mul(2).min(50),
+        Some(1) => 1,
+        Some(2) => 3,
+        Some(3) => 5,
+        Some(n) => ((n as usize).saturating_mul(8) / 5).min(40),
     }
 }
 
@@ -157,14 +160,14 @@ mod tests {
 
         let cli = Cli::try_parse_from(["colorsnap", "--blur"]).unwrap();
         assert_eq!(cli.blur, Some(3));
-        assert_eq!(blur_level_to_radius(cli.blur), 6);
+        assert_eq!(blur_level_to_radius(cli.blur), 5);
 
         let cli = Cli::try_parse_from(["colorsnap", "--blur", "1"]).unwrap();
         assert_eq!(cli.blur, Some(1));
-        assert_eq!(blur_level_to_radius(cli.blur), 2);
+        assert_eq!(blur_level_to_radius(cli.blur), 1);
 
         let cli = Cli::try_parse_from(["colorsnap", "--blur", "2"]).unwrap();
         assert_eq!(cli.blur, Some(2));
-        assert_eq!(blur_level_to_radius(cli.blur), 4);
+        assert_eq!(blur_level_to_radius(cli.blur), 3);
     }
 }
