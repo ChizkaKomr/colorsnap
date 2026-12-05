@@ -36,6 +36,10 @@ struct Cli {
     #[arg(short = 'r', long = "raw")]
     raw: bool,
 
+    /// Blur the frozen black-and-white background
+    #[arg(short = 'b', long = "blur")]
+    blur: bool,
+
     /// Internal flag used to serve Wayland clipboard data in the background
     #[arg(long = "internal-serve-clipboard", hide = true)]
     internal_serve_clipboard: bool,
@@ -66,7 +70,7 @@ fn main() -> Result<()> {
 
     // 1. Immediately capture all monitors (freezes screen state)
     let captured = Arc::new(
-        capture::capture_all_outputs().context("Failed to capture Wayland outputs")?,
+        capture::capture_all_outputs(cli.blur).context("Failed to capture Wayland outputs")?,
     );
 
     // 2. Show frozen B&W overlay; dragging reveals original color
@@ -133,5 +137,8 @@ mod tests {
             Some(PathBuf::from("~/Pictures/Screenshots"))
         );
         assert_eq!(cli.filename.as_deref(), Some("shot.png"));
+
+        let cli = Cli::try_parse_from(["colorsnap", "--blur"]).unwrap();
+        assert!(cli.blur);
     }
 }

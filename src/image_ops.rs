@@ -70,13 +70,17 @@ impl CapturedOutput {
         format: PixelFormat,
         color_bytes: Vec<u8>,
         y_invert: bool,
+        blur: bool,
     ) -> Self {
         let mut color_bytes = color_bytes;
         if y_invert {
             flip_vertical(&mut color_bytes, height as usize, stride as usize);
         }
 
-        let gray_bytes = to_grayscale(&color_bytes, width, height, stride, format);
+        let mut gray_bytes = to_grayscale(&color_bytes, width, height, stride, format);
+        if blur {
+            blur_grayscale(&mut gray_bytes, width, height, stride, format, 6);
+        }
 
         Self {
             name,
@@ -153,6 +157,89 @@ pub fn to_grayscale(
     }
 
     dst
+}
+
+/// Fast 3-pass separable sliding-window box blur on the 1-channel luminance of `gray_bytes`,
+/// approximating a smooth Gaussian blur in O(W * H) time.
+pub fn blur_grayscale(
+    gray: &mut [u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: PixelFormat,
+    radius: usize,
+) {
+    let w = width as usize;
+    let h = height as usize;
+    let s = stride as usize;
+    if w == 0 || h == 0 || radius == 0 {
+        return;
+    }
+
+    let mut buf_a = vec![0u8; w * h];
+    let mut buf_b = vec![0u8; w * h];
+
+    // Extract single luminance channel
+    for y in 0..h {
+        let row_off = y * s;
+        let dst_off = y * w;
+        for x in 0..w {
+            let off = row_off + x * 4;
+            let px = [gray[off], gray[off + 1], gray[off + 2], gray[off + 3]];
+            buf_a[dst_off + x] = format.to_rgba(px)[0];
+        }
+    }
+
+    let win = (radius * 2 + 1) as u32;
+    let r = radius as isize;
+    let wi = w as isize;
+    let hi = h as isize;
+
+    for _ in 0..3 {
+        // Horizontal pass: buf_a -> buf_b
+        for y in 0..h {
+            let row = &buf_a[y * w..(y + 1) * w];
+            let out = &mut buf_b[y * w..(y + 1) * w];
+            let mut sum: u32 = 0;
+            for dx in -r..=r {
+                let sx = dx.clamp(0, wi - 1) as usize;
+                sum += row[sx] as u32;
+            }
+            for x in 0..w {
+                out[x] = (sum / win) as u8;
+                let add_x = (x as isize + r + 1).clamp(0, wi - 1) as usize;
+                let sub_x = (x as isize - r).clamp(0, wi - 1) as usize;
+                sum = sum + row[add_x] as u32 - row[sub_x] as u32;
+            }
+        }
+
+        // Vertical pass: buf_b -> buf_a
+        for x in 0..w {
+            let mut sum: u32 = 0;
+            for dy in -r..=r {
+                let sy = dy.clamp(0, hi - 1) as usize;
+                sum += buf_b[sy * w + x] as u32;
+            }
+            for y in 0..h {
+                buf_a[y * w + x] = (sum / win) as u8;
+                let add_y = (y as isize + r + 1).clamp(0, hi - 1) as usize;
+                let sub_y = (y as isize - r).clamp(0, hi - 1) as usize;
+                sum = sum + buf_b[add_y * w + x] as u32 - buf_b[sub_y * w + x] as u32;
+            }
+        }
+    }
+
+    // Write blurred luminance back into native SHM buffer
+    for y in 0..h {
+        let row_off = y * s;
+        let src_off = y * w;
+        for x in 0..w {
+            let off = row_off + x * 4;
+            let l = buf_a[src_off + x];
+            let out_px = format.from_rgba([l, l, l, 255]);
+            gray[off..off + 4].copy_from_slice(&out_px);
+        }
+    }
 }
 
 /// Logical rectangle in global compositor coordinates.
@@ -283,6 +370,7 @@ mod tests {
             PixelFormat::Xrgb8888,
             color,
             false,
+            false,
         );
 
         // Verify grayscale pixel has R == G == B
@@ -319,5 +407,45 @@ mod tests {
         assert_eq!(&decoded[0..4], &[255, 0, 0, 255]);
         // Top-right pixel (x=2, y=1) should be blue
         assert_eq!(&decoded[4..8], &[0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn test_blur_grayscale_smooths_edge() {
+        // 8x4 image: left half black (0), right half white (255)
+        let mut color = vec![0u8; 8 * 4 * 4];
+        for y in 0..4 {
+            for x in 0..8 {
+                let off = (y * 8 + x) * 4;
+                if x >= 4 {
+                    color[off..off + 4].copy_from_slice(&[255, 255, 255, 255]);
+                } else {
+                    color[off..off + 4].copy_from_slice(&[0, 0, 0, 255]);
+                }
+            }
+        }
+
+        let out = CapturedOutput::new(
+            "TEST-BLUR".into(),
+            0,
+            0,
+            8,
+            4,
+            8,
+            4,
+            32,
+            PixelFormat::Xrgb8888,
+            color,
+            false,
+            true,
+        );
+
+        // At x=3 (just left of the edge), blurred grayscale should be > 0 and < 200
+        let edge_px = out.format.to_rgba([
+            out.gray_bytes[3 * 4],
+            out.gray_bytes[3 * 4 + 1],
+            out.gray_bytes[3 * 4 + 2],
+            out.gray_bytes[3 * 4 + 3],
+        ]);
+        assert!(edge_px[0] > 0 && edge_px[0] < 200);
     }
 }
