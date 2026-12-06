@@ -220,9 +220,23 @@ fn rounded_box_sdf(px: f32, py: f32, mid_x: f32, mid_y: f32, hw: f32, hh: f32, r
     dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - r
 }
 
+#[inline(always)]
+fn glow_falloff(dist: f32, glow_radius: f32, max_alpha: f32) -> f32 {
+    if glow_radius <= 0.0 || max_alpha <= 0.0 || dist >= glow_radius {
+        return 0.0;
+    }
+    let t = (1.0 - dist.max(0.0) / glow_radius).clamp(0.0, 1.0);
+    t * t * (0.4 + 0.6 * t) * max_alpha
+}
+
+#[inline(always)]
+fn read_px(bytes: &[u8], off: usize) -> [u8; 4] {
+    [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]
+}
+
 /// Incrementally update only the dirty region between `prev_px` and `selection`.
-/// Renders mild corner rounding and a 2px border using `style`.
-/// Returns `Some((new_px, (dirty_x1, dirty_y1, dirty_x2, dirty_y2)))` if anything changed.
+/// Renders mild corner rounding, a 2px border, and a soft outer glow using `style`.
+/// Returns `Some((new_drawn_px, (dirty_x1, dirty_y1, dirty_x2, dirty_y2)))` if anything changed.
 #[allow(clippy::type_complexity)]
 fn update_overlay_dirty(
     out: &CapturedOutput,
@@ -232,13 +246,24 @@ fn update_overlay_dirty(
     style: &OverlayStyle,
 ) -> Option<(Option<(usize, usize, usize, usize)>, (usize, usize, usize, usize))> {
     let curr_px = selection_pixel_bounds(out, selection);
-    if curr_px == prev_px {
+    let glow_radius = style.glow_radius.max(0.0);
+    let glow_pad = glow_radius.ceil() as usize;
+    let drawn_px = curr_px.map(|(cx1, cy1, cx2, cy2)| {
+        (
+            cx1.saturating_sub(glow_pad),
+            cy1.saturating_sub(glow_pad),
+            (cx2 + glow_pad).min(out.width as usize),
+            (cy2 + glow_pad).min(out.height as usize),
+        )
+    });
+
+    if drawn_px == prev_px {
         return None;
     }
 
     let stride = out.stride as usize;
 
-    // 1. Restore previous selection area back to frozen grayscale
+    // 1. Restore previous selection + glow area back to frozen grayscale
     if let Some((px1, py1, px2, py2)) = prev_px {
         let row_bytes = (px2 - px1) * 4;
         for y in py1..py2 {
@@ -247,8 +272,8 @@ fn update_overlay_dirty(
         }
     }
 
-    // 2. Reveal new selection area in original color with rounded corners + 2px border
-    if let Some((cx1, cy1, cx2, cy2)) = curr_px {
+    // 2. Reveal new selection area in original color with rounded corners, 2px border, and outer glow
+    if let (Some((cx1, cy1, cx2, cy2)), Some((gx1, gy1, gx2, gy2))) = (curr_px, drawn_px) {
         let w = (cx2 - cx1) as f32;
         let h = (cy2 - cy1) as f32;
         let hw = w * 0.5;
@@ -258,6 +283,7 @@ fn update_overlay_dirty(
         let r = style.corner_radius.min(hw).min(hh);
         let bw = style.border_width;
         let border_alpha = style.border_rgba[3] as f32 / 255.0;
+        let max_glow_alpha = style.glow_intensity.clamp(0.0, 1.0) * border_alpha;
         let border_native = out.format.from_rgba(style.border_rgba);
 
         let r_ceil = (r.ceil() as usize + 1).min((cy2 - cy1) / 2);
@@ -265,37 +291,47 @@ fn update_overlay_dirty(
         let mid_y2 = cy2 - r_ceil;
         let bw_px = (bw.round() as usize).max(1);
 
-        // Helper to render a single pixel with anti-aliased rounded SDF
+        // Helper to render a single row with anti-aliased rounded SDF + outer glow
         let render_sdf_row = |mmap: &mut MmapMut, y: usize| {
             let py = y as f32 + 0.5;
-            for x in cx1..cx2 {
+            for x in gx1..gx2 {
                 let px = x as f32 + 0.5;
                 let dist = rounded_box_sdf(px, py, mid_x, mid_y, hw, hh, r);
-                if dist >= 0.5 {
-                    continue; // outside rounded corner, keep frozen grayscale
+                if dist >= glow_radius && dist >= 0.5 {
+                    continue; // outside glow and selection, keep frozen grayscale
                 }
                 let off = y * stride + x * 4;
+                let gray_px = read_px(&out.gray_bytes, off);
+
+                if dist >= 0.5 {
+                    let g_alpha = glow_falloff(dist, glow_radius, max_glow_alpha);
+                    if g_alpha > 0.001 {
+                        let glow_px = blend_px(gray_px, border_native, g_alpha);
+                        mmap[off..off + 4].copy_from_slice(&glow_px);
+                    }
+                    continue;
+                }
+
                 let inside_cov = (0.5 - dist).clamp(0.0, 1.0);
                 let inner_cov = (0.5 - (dist + bw)).clamp(0.0, 1.0);
                 let b_cov = (inside_cov - inner_cov).clamp(0.0, 1.0) * border_alpha;
 
-                let gray_px = [
-                    out.gray_bytes[off],
-                    out.gray_bytes[off + 1],
-                    out.gray_bytes[off + 2],
-                    out.gray_bytes[off + 3],
-                ];
-                let color_px = [
-                    out.color_bytes[off],
-                    out.color_bytes[off + 1],
-                    out.color_bytes[off + 2],
-                    out.color_bytes[off + 3],
-                ];
+                let color_px = read_px(&out.color_bytes, off);
+                let bg = if dist > -0.5 {
+                    let g_alpha = glow_falloff(dist, glow_radius, max_glow_alpha);
+                    if g_alpha > 0.001 {
+                        blend_px(gray_px, border_native, g_alpha)
+                    } else {
+                        gray_px
+                    }
+                } else {
+                    gray_px
+                };
 
                 let base = if inside_cov >= 0.999 {
                     color_px
                 } else {
-                    blend_px(gray_px, color_px, inside_cov)
+                    blend_px(bg, color_px, inside_cov)
                 };
 
                 let final_px = if b_cov <= 0.001 {
@@ -309,17 +345,28 @@ fn update_overlay_dirty(
             }
         };
 
-        // Top rounded cap
-        for y in cy1..mid_y1 {
+        // Top glow + rounded cap
+        for y in gy1..mid_y1 {
             render_sdf_row(mmap, y);
         }
 
-        // Fast middle rows (no corner rounding needed)
+        // Fast middle rows (no corner rounding needed; 1D horizontal glow on left/right strips)
         let inner_x1 = (cx1 + bw_px).min(cx2);
         let inner_x2 = cx2.saturating_sub(bw_px).max(inner_x1);
         let inner_bytes = (inner_x2 - inner_x1) * 4;
 
         for y in mid_y1..mid_y2 {
+            // Left outer glow strip
+            for x in gx1..cx1 {
+                let dist = cx1 as f32 - (x as f32 + 0.5);
+                let g_alpha = glow_falloff(dist, glow_radius, max_glow_alpha);
+                if g_alpha > 0.001 {
+                    let off = y * stride + x * 4;
+                    let glow_px = blend_px(read_px(&out.gray_bytes, off), border_native, g_alpha);
+                    mmap[off..off + 4].copy_from_slice(&glow_px);
+                }
+            }
+
             if inner_bytes > 0 {
                 let off = y * stride + inner_x1 * 4;
                 mmap[off..off + inner_bytes]
@@ -330,33 +377,38 @@ fn update_overlay_dirty(
                 if border_alpha >= 0.999 {
                     mmap[off..off + 4].copy_from_slice(&border_native);
                 } else {
-                    let color_px = [
-                        out.color_bytes[off],
-                        out.color_bytes[off + 1],
-                        out.color_bytes[off + 2],
-                        out.color_bytes[off + 3],
-                    ];
-                    let blended = blend_px(color_px, border_native, border_alpha);
+                    let blended = blend_px(read_px(&out.color_bytes, off), border_native, border_alpha);
                     mmap[off..off + 4].copy_from_slice(&blended);
+                }
+            }
+
+            // Right outer glow strip
+            for x in cx2..gx2 {
+                let dist = (x as f32 + 0.5) - cx2 as f32;
+                let g_alpha = glow_falloff(dist, glow_radius, max_glow_alpha);
+                if g_alpha > 0.001 {
+                    let off = y * stride + x * 4;
+                    let glow_px = blend_px(read_px(&out.gray_bytes, off), border_native, g_alpha);
+                    mmap[off..off + 4].copy_from_slice(&glow_px);
                 }
             }
         }
 
-        // Bottom rounded cap
-        for y in mid_y2..cy2 {
+        // Bottom rounded cap + glow
+        for y in mid_y2..gy2 {
             render_sdf_row(mmap, y);
         }
     }
 
-    // 3. Compute dirty bounding box (union of prev_px and curr_px)
-    let dirty = match (prev_px, curr_px) {
+    // 3. Compute dirty bounding box (union of prev_px and drawn_px)
+    let dirty = match (prev_px, drawn_px) {
         (Some(a), Some(b)) => (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
         (Some(a), None) => a,
         (None, Some(b)) => b,
         (None, None) => return None,
     };
 
-    Some((curr_px, dirty))
+    Some((drawn_px, dirty))
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for OverlayState {
@@ -821,4 +873,83 @@ pub fn run_selection_overlay(captured: Arc<Vec<CapturedOutput>>) -> Result<Selec
     let _ = conn.flush();
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image_ops::{CapturedOutput, PixelFormat};
+
+    #[test]
+    fn test_glow_falloff_monotonic_and_bounded() {
+        let radius = 28.0;
+        let max_alpha = 0.65;
+        assert_eq!(glow_falloff(0.0, radius, max_alpha), max_alpha);
+        assert_eq!(glow_falloff(radius, radius, max_alpha), 0.0);
+        assert_eq!(glow_falloff(radius + 5.0, radius, max_alpha), 0.0);
+
+        let a1 = glow_falloff(2.0, radius, max_alpha);
+        let a2 = glow_falloff(10.0, radius, max_alpha);
+        let a3 = glow_falloff(20.0, radius, max_alpha);
+        assert!(a1 > a2 && a2 > a3 && a3 > 0.0);
+    }
+
+    #[test]
+    fn test_update_overlay_dirty_renders_and_restores_glow() {
+        let w = 120u32;
+        let h = 120u32;
+        let stride = w * 4;
+        // Black background in color and gray so glow color is directly visible
+        let raw = vec![0u8; (stride * h) as usize];
+        let out = CapturedOutput::new(
+            "test".to_string(),
+            0,
+            0,
+            w as i32,
+            h as i32,
+            w,
+            h,
+            stride,
+            PixelFormat::Xrgb8888,
+            raw,
+            false,
+            0,
+        );
+        let mut mmap = MmapMut::map_anon((stride * h) as usize).unwrap();
+        mmap.copy_from_slice(&out.gray_bytes);
+
+        let style = OverlayStyle {
+            border_rgba: [200, 100, 250, 255],
+            border_width: 2.0,
+            corner_radius: 6.0,
+            glow_radius: 20.0,
+            glow_intensity: 0.65,
+        };
+
+        let sel = Some(LogicalRect {
+            x: 40,
+            y: 40,
+            width: 40,
+            height: 40,
+        });
+
+        let (drawn_px, dirty) = update_overlay_dirty(&out, &mut mmap, None, sel, &style).unwrap();
+        assert_eq!(drawn_px, Some((20, 20, 100, 100)));
+        assert_eq!(dirty, (20, 20, 100, 100));
+
+        // Pixel 4px left of the selection (x=36, y=60) should have non-zero glow
+        let glow_off = (60 * stride as usize) + 36 * 4;
+        assert!(mmap[glow_off] > 0 || mmap[glow_off + 1] > 0 || mmap[glow_off + 2] > 0);
+
+        // Pixel outside glow radius (x=10, y=60) should remain untouched grayscale (0)
+        let far_off = (60 * stride as usize) + 10 * 4;
+        assert_eq!(&mmap[far_off..far_off + 3], &[0, 0, 0]);
+
+        // Clearing selection should restore all glow pixels back to grayscale
+        let (cleared_px, clear_dirty) =
+            update_overlay_dirty(&out, &mut mmap, drawn_px, None, &style).unwrap();
+        assert_eq!(cleared_px, None);
+        assert_eq!(clear_dirty, (20, 20, 100, 100));
+        assert_eq!(&mmap[glow_off..glow_off + 3], &[0, 0, 0]);
+    }
 }

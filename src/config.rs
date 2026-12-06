@@ -9,6 +9,10 @@ pub struct OverlayStyle {
     pub border_width: f32,
     /// Corner radius in pixels.
     pub corner_radius: f32,
+    /// Outer glow radius in pixels.
+    pub glow_radius: f32,
+    /// Peak opacity of the outer glow (0.0..=1.0).
+    pub glow_intensity: f32,
 }
 
 impl Default for OverlayStyle {
@@ -17,6 +21,8 @@ impl Default for OverlayStyle {
             border_rgba: [255, 255, 255, 255],
             border_width: 2.0,
             corner_radius: 6.0,
+            glow_radius: 28.0,
+            glow_intensity: 0.65,
         }
     }
 }
