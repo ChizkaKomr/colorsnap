@@ -1,5 +1,10 @@
 # colorsnap
 
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/03188291-1b75-4fe9-bb6c-c62d7702ff1e" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/29975524-5498-44bc-b92e-0093b35ef108" />
+
+
+
 A fast, pure-Rust Wayland screenshot tool for Hyprland and wlroots compositors—no `slurp`, `grim`, or `wl-copy` required.
 
 When invoked, `colorsnap` immediately freezes the screen in black and white, reveals your mouse selection in original full color with a rounded colored border, disappears on release, and copies the cropped PNG to your Wayland clipboard.
