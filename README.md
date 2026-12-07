@@ -51,7 +51,7 @@ Press `Esc` or right-click to cancel.
 ### Hyprland Keybind Example
 
 ```ini
-bind = $mainMod SHIFT, S, exec, colorsnap
+hl.bind(mainMod .. " + SHIFT + S", hl.dsp.exec_cmd("colorsnap"))
 ```
 
 ## Custom Border Color & Matugen
